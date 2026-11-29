@@ -62,8 +62,7 @@ The home page reads the live ruleset from the parser service and shows:
 ---
 
 # 🖼️ Preview
-
-![Preview](https://alegarsan11.vercel.app/nftables.png)
+![Preview](image.png)
 
 ```text
 Example:
