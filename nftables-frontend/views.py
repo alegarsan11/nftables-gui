@@ -1,17 +1,29 @@
 import ast
-from flask import Blueprint, render_template, flash, redirect, url_for, request
+from flask import Blueprint, render_template, flash, redirect, url_for, request, current_app
 from flask_login import login_user, logout_user, login_required, current_user
 from models import BaseChain, Chain, Rule, Statement, Table, User, db
 from forms.forms import AddElementMap, AddElementSetForm, AddListForm, BaseChainForm, ChainForm, DeleteElementMap, DeleteElementSet, LoginForm, CreateUserForm, MapForm, NotTerminalStatementForm, RuleForm, SetForm, TableForm, UpdateUserForm
-import service, api, os, matplotlib
-matplotlib.use('Agg')
+import service, api, os
+import requests
 from sqlalchemy.orm import joinedload
-import matplotlib.pyplot as plt
 from Levenshtein import ratio
 
 
 visualization_bp = Blueprint('visualization', __name__)
 creation_bp = Blueprint('creation', __name__)
+
+
+@visualization_bp.app_template_filter('thousands')
+def thousands_filter(value):
+    try:
+        return f"{int(value):,}"
+    except (TypeError, ValueError):
+        return value
+
+
+@visualization_bp.app_template_filter('human_bytes')
+def human_bytes_filter(value):
+    return service.human_bytes(value)
 
 @visualization_bp.route('/list_ruleset')
 @login_required
@@ -30,32 +42,32 @@ def list_ruleset_post():
 
 @visualization_bp.route('/')
 def main_view():
-    if current_user.is_authenticated:
-        host = os.uname().nodename
-        ip_address = os.popen('hostname -I').read().split(" ")[0] 
-        categories = ['Rules', 'Chains', 'Tables']
-        # Get the number of rules, chains and tables
-        values = service.load_data(False)
-        # Obtén la ruta del directorio actual
-        dir_path = os.path.dirname(os.path.realpath(__file__))
+    if not current_user.is_authenticated:
+        return render_template('login.html', form=LoginForm())
+    live = {"chains": [], "rules": []}
+    backend_error = None
+    try:
+        service.load_data(False, live=live)
+    except (requests.RequestException, ValueError, KeyError, TypeError, AttributeError) as error:
+        db.session.rollback()
+        current_app.logger.exception("Could not load the live ruleset for the dashboard")
+        backend_error = str(error) or error.__class__.__name__
+    stats = service.build_dashboard_stats(
+        live["chains"],
+        live["rules"],
+        tables=Table.query.count(),
+        sets=len(service.get_sets()),
+        maps=len(service.get_maps()),
+    )
+    return render_template(
+        'dashboard.html',
+        stats=stats,
+        backend_error=backend_error,
+        hostname=os.uname().nodename,
+        ip_address=service.get_primary_ip(),
+    )
 
-        # Construye la ruta absoluta al archivo
-        image_path = os.path.join(dir_path, 'static/img/nftables_info.png')
-        plt.figure(figsize=(8, 6))
-        plt.bar(categories, values, color=['blue', 'green', 'orange'])
-        plt.xlabel('nftables elements')
-        plt.ylabel('Number')
-        plt.title('Number of nftables elements')
-        plt.grid(axis='y')
-        if os.path.exists(image_path):
-            os.remove(image_path)
-        plt.savefig(image_path)
-        plt.close()       
-        return render_template('main.html', nftables_info_image=url_for('static', filename='/img/nftables_info.png') , current_user=current_user, hostname=host, ip_address=ip_address)
-    else:
-        form = LoginForm()
-        return render_template('login.html', form=form)
-    
+
 @visualization_bp.route('/users', methods=['GET'])  
 @login_required
 def users():
@@ -330,7 +342,11 @@ def create_rule():
 @login_required
 def delete_rule(rule_id):
     response = api.delete_rule_request(rule_id)
-    service.delete_rule(rule_id)
+    if response == "Success":
+        service.delete_rule(rule_id)
+        flash('Rule deleted successfully.')
+    else:
+        flash('Error deleting rule.')
     return redirect('/rules')
 
 @creation_bp.route('/rules/create_rule', methods=['POST'])

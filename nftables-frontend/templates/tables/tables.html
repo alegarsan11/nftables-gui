@@ -5,9 +5,10 @@
 {% endblock %}
 {% block content %} 
     <div class="container">
-        <h1>Tables:</h1>
-        <button class="btn btn-primary" onclick="location.href='/add_table'">Add table</button>
-        <br></br>
+        <div class="page-head">
+            <h1>Tables</h1>
+            <a class="btn btn-primary" href="/add_table">Add table</a>
+        </div>
         <table class="table personal-table">
             <thead>
                 <tr>
@@ -18,28 +19,23 @@
                 </tr>
             </thead>
             <tbody>
-                {% if tables == [] %}
+                {% if not tables %}
                     <tr>
-                        <td colspan="3">No tables</td>
+                        <td colspan="4" class="empty">No tables yet.</td>
                     </tr>
                 {% else %}
                 {% for table in tables %}
                     <tr>
-                        <td><a href="/table/{{ table.name }}/{{ table.family }}"> {{ table.name }}</a></td>
+                        <td><a href="/table/{{ table.name }}/{{ table.family }}">{{ table.name }}</a></td>
                         <td>{{ table.family }}</td>
+                        <td class="{{ '' if table.description else 'muted' }}">{{ table.description or 'No description' }}</td>
                         <td>
-                            {% if table.description %}
-                                {{ table.description }}
-                            {% else %}
-                                No description
-                            {% endif %}
-                        </td>
-                        <td>
-                            <button class="btn btn-danger" onclick="location.href='/delete_table/{{ table.name }}/{{table.family}}'">Delete</button>
+                            <a class="btn btn-danger btn-sm" href="/delete_table/{{ table.name }}/{{ table.family }}" data-confirm="Delete table {{ table.name }} ({{ table.family }}) and everything in it?">Delete</a>
                         </td>
                     </tr>
                 {% endfor %}
                 {% endif %}
             </tbody>
-</div>
+        </table>
+    </div>
     {% endblock %}
