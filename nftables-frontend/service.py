@@ -5,6 +5,7 @@ from models import Chain, Map, NotTerminalStatement, Rule, Statement, Table, Bas
 from flask_login import LoginManager
 import api, os
 import ipaddress
+import socket
 import ast
 from Levenshtein import ratio
 
@@ -343,7 +344,12 @@ def get_rules_from_api():
     result = api.list_tables_request()
     return result
 
-def load_data(condicion):
+def load_data(condicion, live=None):
+    """Sync tables, sets, maps, chains and rules from nftables into the database.
+
+    If ``live`` is a dict with ``"chains"`` and ``"rules"`` lists, the raw chain and
+    rule objects returned by the parser are appended to it (used by the dashboard).
+    """
     result_tables = api.list_tables_request()
     result_chains = api.list_chains_request()
     family = []
@@ -361,6 +367,8 @@ def load_data(condicion):
     insert_maps()
     for item in result_chains["chains"]["nftables"]:
         if("chain" in item):
+            if live is not None:
+                live["chains"].append(item["chain"])
             if(check_existing_chain(item["chain"]["name"], item["chain"]["table"], item["chain"]["family"]) == True):
                 prio = None
                 hook = None
@@ -384,6 +392,8 @@ def load_data(condicion):
                 if i ==0 or i ==1:
                     continue
                 else:
+                    if live is not None and "rule" in rule:
+                        live["rules"].append(rule["rule"])
                     if check_existing_rule(handle=str(rule["rule"]["handle"]), expr=rule["rule"]["expr"], chain_id=chain.id, family=chain.table.family) == False:
                         insert_rule(handle=str(rule["rule"]["handle"]), chain_id=chain.id, expr=str(rule["rule"]["expr"]))
     return  [Rule.query.count(), Chain.query.count(), Table.query.count()]
@@ -700,3 +710,250 @@ def edit_description(rule_id, descripcion):
     rule = Rule.query.filter_by(id=rule_id).first()
     rule.description = descripcion
     db.session.commit()
+
+
+# ---------------------------------------------------------------------------
+# Dashboard helpers (pure functions over the parser's JSON output)
+# ---------------------------------------------------------------------------
+
+VERDICT_KEYS = ("accept", "drop", "reject", "jump", "goto", "return", "queue")
+NAT_KEYS = ("snat", "dnat", "masquerade", "redirect")
+VERDICT_LABELS = {
+    "accept": "Accept",
+    "drop": "Drop",
+    "reject": "Reject",
+    "jump": "Jump",
+    "goto": "Goto",
+    "return": "Return",
+    "queue": "Queue",
+    "nat": "NAT",
+    "continue": "No verdict (continue)",
+}
+HOOK_ORDER = ("ingress", "prerouting", "input", "forward", "output", "postrouting")
+EXPOSED_HOOKS = ("input", "forward")
+
+
+def get_primary_ip():
+    """IP of the interface holding the default route (UDP connect sends no packet)."""
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        probe.connect(("10.255.255.255", 1))
+        return probe.getsockname()[0]
+    except OSError:
+        return "127.0.0.1"
+    finally:
+        probe.close()
+
+
+def human_bytes(value):
+    try:
+        size = float(value or 0)
+    except (TypeError, ValueError):
+        return str(value)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if size < 1024 or unit == "TB":
+            return f"{int(size)} B" if unit == "B" else f"{size:.1f} {unit}"
+        size /= 1024
+
+
+def _as_expr(expr):
+    if isinstance(expr, list):
+        return expr
+    if isinstance(expr, str):
+        try:
+            parsed = ast.literal_eval(expr)
+        except (ValueError, SyntaxError):
+            return []
+        return parsed if isinstance(parsed, list) else []
+    return []
+
+
+def rule_verdict(expr):
+    """Final action of a rule: accept, drop, jump, ..., 'nat' or 'continue'."""
+    for item in _as_expr(expr):
+        if not isinstance(item, dict):
+            continue
+        for key in VERDICT_KEYS:
+            if key in item:
+                return key
+        for key in NAT_KEYS:
+            if key in item:
+                return "nat"
+    return "continue"
+
+
+def rule_counter(expr):
+    """(packets, bytes) of the rule's anonymous counter, or None if it has none."""
+    for item in _as_expr(expr):
+        if isinstance(item, dict) and isinstance(item.get("counter"), dict):
+            counter = item["counter"]
+            try:
+                return int(counter.get("packets") or 0), int(counter.get("bytes") or 0)
+            except (TypeError, ValueError):
+                return None
+    return None
+
+
+def _format_value(value):
+    if isinstance(value, dict):
+        if "set" in value:
+            return "{" + ", ".join(_format_value(item) for item in value["set"]) + "}"
+        if "prefix" in value and isinstance(value["prefix"], dict):
+            prefix = value["prefix"]
+            return f'{prefix.get("addr")}/{prefix.get("len")}'
+        if "range" in value:
+            return "-".join(_format_value(item) for item in value["range"])
+        return " ".join(f"{key} {_format_value(item)}" for key, item in value.items())
+    if isinstance(value, list):
+        return ",".join(_format_value(item) for item in value)
+    return str(value)
+
+
+def _format_left(left):
+    if isinstance(left, dict):
+        if isinstance(left.get("payload"), dict):
+            payload = left["payload"]
+            return f'{payload.get("protocol", "")} {payload.get("field", "")}'.strip()
+        for key, prefix in (("meta", ""), ("ct", "ct ")):
+            if isinstance(left.get(key), dict):
+                return prefix + str(left[key].get("key", ""))
+    return _format_value(left)
+
+
+def describe_rule(expr, max_length=90):
+    """Short nft-like summary of a rule, e.g. 'tcp dport 22 → accept'."""
+    parts = []
+    verdict = None
+    for item in _as_expr(expr):
+        if not isinstance(item, dict):
+            continue
+        if isinstance(item.get("match"), dict):
+            match = item["match"]
+            op = match.get("op", "==")
+            op_text = "" if op in ("==", "in") else f" {op}"
+            parts.append(f'{_format_left(match.get("left"))}{op_text} {_format_value(match.get("right"))}')
+            continue
+        for key in VERDICT_KEYS + NAT_KEYS:
+            if key in item:
+                target = item[key]
+                if isinstance(target, dict) and "target" in target:
+                    verdict = f'{key} {target["target"]}'
+                elif isinstance(target, dict) and "addr" in target:
+                    verdict = f'{key} to {_format_value(target["addr"])}'
+                else:
+                    verdict = key
+                break
+    text = " ".join(parts) if parts else "all traffic"
+    if verdict:
+        text = f"{text} → {verdict}"
+    if len(text) > max_length:
+        text = text[: max_length - 1] + "…"
+    return text
+
+
+def _with_pct(rows, field):
+    largest = max((row[field] for row in rows), default=0) or 1
+    for row in rows:
+        row["pct"] = round(row[field] * 100 / largest, 1)
+    return rows
+
+
+def _hook_sort_key(chain):
+    hook = chain["hook"]
+    position = HOOK_ORDER.index(hook) if hook in HOOK_ORDER else len(HOOK_ORDER)
+    prio = chain["prio"] if isinstance(chain["prio"], int) else 0
+    return position, prio, str(chain["family"]), str(chain["table"])
+
+
+def build_dashboard_stats(chains, rules, tables=0, sets=0, maps=0, top=8):
+    """Aggregate live chains/rules (parser JSON) into the figures shown on the dashboard."""
+    chains = [chain for chain in chains or [] if isinstance(chain, dict)]
+    rules = [rule for rule in rules or [] if isinstance(rule, dict)]
+
+    verdicts = {}
+    per_chain = {}
+    counted = []
+    packets_total = 0
+    bytes_total = 0
+    for rule in rules:
+        expr = _as_expr(rule.get("expr"))
+        verdict = rule_verdict(expr)
+        verdicts[verdict] = verdicts.get(verdict, 0) + 1
+        location = (rule.get("family"), rule.get("table"), rule.get("chain"))
+        per_chain[location] = per_chain.get(location, 0) + 1
+        counter = rule_counter(expr)
+        if counter is None:
+            continue
+        packets, size = counter
+        packets_total += packets
+        bytes_total += size
+        counted.append({
+            "label": describe_rule(expr),
+            "family": rule.get("family"),
+            "table": rule.get("table"),
+            "chain": rule.get("chain"),
+            "handle": rule.get("handle"),
+            "packets": packets,
+            "bytes": size,
+        })
+
+    total_rules = len(rules)
+    verdict_rows = [
+        {
+            "name": name,
+            "label": VERDICT_LABELS.get(name, name),
+            "count": count,
+            "share": round(count * 100 / total_rules) if total_rules else 0,
+        }
+        for name, count in verdicts.items()
+    ]
+    verdict_rows.sort(key=lambda row: (-row["count"], row["name"]))
+
+    top_rules = sorted((row for row in counted if row["packets"] > 0), key=lambda row: -row["packets"])[:top]
+
+    busiest = [
+        {"family": family, "table": table, "chain": chain, "count": count}
+        for (family, table, chain), count in per_chain.items()
+    ]
+    busiest.sort(key=lambda row: (-row["count"], str(row["chain"])))
+
+    hooks = []
+    for chain in chains:
+        if not chain.get("hook"):
+            continue
+        policy = chain.get("policy") or "accept"
+        hooks.append({
+            "family": chain.get("family"),
+            "table": chain.get("table"),
+            "name": chain.get("name"),
+            "hook": chain.get("hook"),
+            "type": chain.get("type"),
+            "prio": chain.get("prio"),
+            "policy": policy,
+            "exposed": chain.get("type", "filter") == "filter"
+            and chain.get("hook") in EXPOSED_HOOKS
+            and policy == "accept",
+        })
+    hooks.sort(key=_hook_sort_key)
+
+    return {
+        "totals": {
+            "tables": tables,
+            "chains": len(chains),
+            "base_chains": len(hooks),
+            "rules": total_rules,
+            "sets": sets,
+            "maps": maps,
+        },
+        "traffic": {
+            "packets": packets_total,
+            "bytes": bytes_total,
+            "counted": len(counted),
+            "unused": sum(1 for row in counted if row["packets"] == 0),
+        },
+        "verdicts": _with_pct(verdict_rows, "count"),
+        "top_rules": _with_pct(top_rules, "packets"),
+        "busiest_chains": _with_pct(busiest[:top], "count"),
+        "hooks": hooks,
+        "exposed_count": sum(1 for chain in hooks if chain["exposed"]),
+    }

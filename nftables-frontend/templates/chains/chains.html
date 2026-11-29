@@ -4,10 +4,10 @@
 {% endblock %}
 {% block content %}
 <div class="container">
-  <h1>Chains:</h1>
+  <h1>Chains</h1>
   
   <a href="/create_chain" class="btn btn-primary">Add chain</a>    
-  <a href="/create_base_chain" class="btn btn-primary" style="background-color: green">Add base chain</a>
+  <a href="/create_base_chain" class="btn btn-default">Add base chain</a>
   <br></br>
 
   <table class="table personal-table ">
@@ -34,7 +34,7 @@
           <td>{{ chain.policy }}</td>
           {% endif %}
         <td>
-          <a href="/chains/{{ chain.id }}/{{chain.table.id}}/delete" class="btn btn-danger">Delete</a>
+          <a href="/chains/{{ chain.id }}/{{chain.table.id}}/delete" class="btn btn-danger btn-sm" data-confirm="Delete chain {{ chain.name }} and its rules?">Delete</a>
         </td>
       </tr>
       {% endfor %}

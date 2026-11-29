@@ -1,12 +1,15 @@
 {% extends "base.html" %}
 {% block content %}
 <div class="container">
-    <h1>Complete configuration of nftables</h1>
-    <form action="/list_ruleset" method="post">
-        <div class="form-group">
-            <button type="submit" class="btn btn-primary">Load ruleset</button>
+    <div class="page-head">
+        <div>
+            <h1>Ruleset</h1>
+            <p class="page-sub">Complete running configuration of nftables</p>
         </div>
-    </form>
-    <pre>{{ ruleset }}</pre>
+        <form action="/list_ruleset" method="post">
+            <button type="submit" class="btn btn-default">Load ruleset</button>
+        </form>
+    </div>
+    <pre class="ruleset">{{ ruleset }}</pre>
 </div>
 {% endblock %}
