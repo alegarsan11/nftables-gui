@@ -1,0 +1,163 @@
+{% extends "base.html" %}
+{% block title %}Dashboard · nftables-gui{% endblock %}
+{% block content %}
+{% macro bar(label, value, pct, detail=None, title=None) %}
+<li class="hbar" title="{{ title or label }}">
+  <div class="hbar-head">
+    <span class="hbar-label">{{ label }}{% if detail %}<small>{{ detail }}</small>{% endif %}</span>
+    <span class="hbar-value">{{ value }}</span>
+  </div>
+  <div class="hbar-track"><span class="hbar-fill" style="width: {{ pct }}%"></span></div>
+</li>
+{% endmacro %}
+{% set totals = stats.totals %}
+{% set traffic = stats.traffic %}
+<div class="container dashboard">
+  <div class="page-head">
+    <div>
+      <h1>Dashboard</h1>
+      <p class="page-sub">{{ hostname }} · {{ ip_address }}</p>
+    </div>
+    <a class="btn btn-default" href="/reload" data-confirm="Reload nftables from its configuration file? Unsaved changes will be lost.">Reload nftables</a>
+  </div>
+
+  {% if backend_error %}
+  <div class="flash flash-error" role="alert" title="{{ backend_error }}">
+    <span class="flash-icon" aria-hidden="true">!</span>
+    <span>Could not read the live ruleset from the nftables parser service. Figures below may be incomplete.</span>
+  </div>
+  {% endif %}
+
+  <section class="kpi-grid" aria-label="Summary">
+    <a class="kpi" href="/tables">
+      <span class="kpi-label">Tables</span>
+      <span class="kpi-value">{{ totals.tables }}</span>
+    </a>
+    <a class="kpi" href="/chains">
+      <span class="kpi-label">Chains</span>
+      <span class="kpi-value">{{ totals.chains }}</span>
+      <span class="kpi-note">{{ totals.base_chains }} base · {{ totals.chains - totals.base_chains }} regular</span>
+    </a>
+    <a class="kpi" href="/rules">
+      <span class="kpi-label">Rules</span>
+      <span class="kpi-value">{{ totals.rules }}</span>
+      <span class="kpi-note">{{ traffic.counted }} with counters</span>
+    </a>
+    <a class="kpi" href="/sets">
+      <span class="kpi-label">Sets · Maps</span>
+      <span class="kpi-value">{{ totals.sets }} · {{ totals.maps }}</span>
+    </a>
+    <div class="kpi">
+      <span class="kpi-label">Packets counted</span>
+      <span class="kpi-value">{{ traffic.packets|thousands }}</span>
+      <span class="kpi-note">{{ traffic.bytes|human_bytes }} · sum of rule counters</span>
+    </div>
+    <div class="kpi">
+      <span class="kpi-label">Rules without hits</span>
+      <span class="kpi-value">{{ traffic.unused }}</span>
+      <span class="kpi-note">of {{ traffic.counted }} rules with counters</span>
+    </div>
+  </section>
+
+  <section class="card-grid">
+    <article class="card card-wide">
+      <header class="card-head">
+        <h2>Most matched rules</h2>
+        <p class="card-sub">Packets per rule counter · top {{ stats.top_rules|length }}</p>
+      </header>
+      {% if stats.top_rules %}
+      <ol class="hbar-list">
+        {% for row in stats.top_rules %}
+        {{ bar(row.label, row.packets|thousands, row.pct,
+               row.family ~ ' ' ~ row.table ~ ' · ' ~ row.chain ~ ' · handle ' ~ row.handle,
+               row.label ~ ' — ' ~ (row.packets|thousands) ~ ' packets · ' ~ (row.bytes|human_bytes)) }}
+        {% endfor %}
+      </ol>
+      {% else %}
+      <p class="empty">No rule with a counter has matched traffic yet. Add a <code>counter</code> statement to the rules you want to measure.</p>
+      {% endif %}
+    </article>
+
+    <article class="card">
+      <header class="card-head">
+        <h2>Rules by verdict</h2>
+        <p class="card-sub">Final action of each rule</p>
+      </header>
+      {% if stats.verdicts %}
+      <ol class="hbar-list">
+        {% for row in stats.verdicts %}
+        {{ bar(row.label, row.count ~ ' · ' ~ row.share ~ '%', row.pct, None,
+               row.label ~ ': ' ~ row.count ~ ' rules (' ~ row.share ~ '%)') }}
+        {% endfor %}
+      </ol>
+      {% else %}
+      <p class="empty">No rules loaded.</p>
+      {% endif %}
+    </article>
+
+    <article class="card">
+      <header class="card-head">
+        <h2>Busiest chains</h2>
+        <p class="card-sub">Rules per chain · top {{ stats.busiest_chains|length }}</p>
+      </header>
+      {% if stats.busiest_chains %}
+      <ol class="hbar-list">
+        {% for row in stats.busiest_chains %}
+        {{ bar(row.chain, row.count, row.pct, row.family ~ ' ' ~ row.table,
+               row.family ~ ' ' ~ row.table ~ ' ' ~ row.chain ~ ': ' ~ row.count ~ ' rules') }}
+        {% endfor %}
+      </ol>
+      {% else %}
+      <p class="empty">No rules loaded.</p>
+      {% endif %}
+    </article>
+
+    <article class="card card-wide">
+      <header class="card-head">
+        <h2>Hooks &amp; default policies</h2>
+        <p class="card-sub">Base chains in packet-path order</p>
+      </header>
+      {% if stats.exposed_count %}
+      <p class="notice notice-warning">
+        <span class="status-icon" aria-hidden="true">!</span>
+        {{ stats.exposed_count }} filter chain{{ 's' if stats.exposed_count != 1 else '' }} on the input/forward hooks accept{{ 's' if stats.exposed_count == 1 else '' }} traffic by default.
+      </p>
+      {% endif %}
+      {% if stats.hooks %}
+      <table class="table">
+        <thead>
+          <tr>
+            <th>Hook</th>
+            <th>Chain</th>
+            <th>Type</th>
+            <th class="num">Priority</th>
+            <th>Policy</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for chain in stats.hooks %}
+          <tr>
+            <td><span class="hook">{{ chain.hook }}</span></td>
+            <td><span class="muted">{{ chain.family }} {{ chain.table }}</span> {{ chain.name }}</td>
+            <td>{{ chain.type or '—' }}</td>
+            <td class="num">{{ chain.prio if chain.prio is not none else '—' }}</td>
+            <td>
+              {% if chain.exposed %}
+              <span class="policy policy-open"><span class="status-icon" aria-hidden="true">!</span>accept · open by default</span>
+              {% elif chain.policy == 'drop' %}
+              <span class="policy policy-closed"><span class="status-icon" aria-hidden="true">✓</span>drop</span>
+              {% else %}
+              <span class="policy">{{ chain.policy }}</span>
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% else %}
+      <p class="empty">No base chains found.</p>
+      {% endif %}
+    </article>
+  </section>
+</div>
+{% endblock %}

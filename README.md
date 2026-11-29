@@ -36,7 +36,8 @@ Instead of writing complex firewall commands, you can:
 
 # ✨ Features
 
-* 🌐 Web-based interface
+* 🌐 Clean, minimal web interface
+* 📊 Live dashboard with firewall insights (see below)
 * 🧠 Simple rule creation system
 * 🔥 Integration with nftables backend
 * ⚙️ Supports rule execution via parser
@@ -45,9 +46,23 @@ Instead of writing complex firewall commands, you can:
 
 ---
 
-# 🖼️ Preview
+# 📊 Dashboard
 
-![Preview](https://alegarsan11.vercel.app/nftables.png)
+The home page reads the live ruleset from the parser service and shows:
+
+* **Summary tiles**: tables, chains (base / regular), rules, sets and maps, total packets and bytes counted.
+* **Most matched rules**: the top 8 rules by packet counter, with a readable summary such as `tcp dport 22 → accept`.
+* **Rules by verdict**: how many rules accept, drop, reject, jump, NAT…
+* **Busiest chains**: chains with the most rules.
+* **Hooks & default policies**: base chains in packet-path order. Filter chains on the `input` / `forward` hooks whose default policy is `accept` are flagged as *open by default*.
+* **Rules without hits**: rules with a counter that never matched, good candidates for cleanup.
+
+> Traffic figures only include rules that have a `counter` statement. Totals are the sum of rule counters, so a packet that crosses several counted rules is counted more than once.
+
+---
+
+# 🖼️ Preview
+![Preview](image.png)
 
 ```text
 Example:
@@ -98,6 +113,15 @@ pip install -r requirements.txt
 sudo chmod +x run.sh
 sudo ./run.sh
 ```
+
+## Arch Linux
+
+```bash
+chmod +x run-arch.sh
+./run-arch.sh            # add --no-pacman to skip installing system packages
+```
+
+The script installs `nftables` and `python` with pacman if they are missing (on Arch the Python bindings ship with the `nftables` package), creates `venv/` with access to system packages, installs `requirements.txt`, and starts the parser as root (port 8000, it asks for `sudo`) and the web interface (port 5000). Open `http://localhost:5000` and press `Ctrl+C` to stop both.
 
 ---
 
@@ -155,6 +179,7 @@ nftables-gui/
 │── nftables-frontend/   # Web interface
 │── nftables-parser/     # Backend logic
 │── run.sh
+│── run-arch.sh          # One-command launcher for Arch Linux
 │── build.sh
 │── README.md
 ```

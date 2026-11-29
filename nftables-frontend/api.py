@@ -103,7 +103,29 @@ def flush_chain_request(name, family, table):
     else:
         return "Error flushing chain."
     
-import requests
+ADDRESS_PROTOCOLS = {"ipv4_addr": "ip", "ipv6_addr": "ip6", "ether_addr": "ether"}
+
+
+def _address_match(family, field, address):
+    if family == "bridge":
+        protocol = "ether"
+    elif family == "ip6" or (family == "inet" and ":" in address):
+        protocol = "ip6"
+    else:
+        protocol = "ip"
+    return {"match": {"op": "==", "left": {"payload": {"protocol": protocol, "field": field}}, "right": address}}
+
+
+def _address_object_match(field, object_name):
+    protocol = ADDRESS_PROTOCOLS.get(service.check_set_or_map(object_name))
+    if protocol is None:
+        return None
+    return {"match": {"op": "in", "left": {"payload": {"protocol": protocol, "field": field}}, "right": "@" + object_name}}
+
+
+def _interface_match(key, interface):
+    return {"match": {"op": "==", "left": {"meta": {"key": key}}, "right": interface}}
+
 
 def create_rule_request(rule_id, chain_name, chain_table, family, statement, statement_term, statement_type):
     expr = []
@@ -165,7 +187,7 @@ def create_rule_request(rule_id, chain_name, chain_table, family, statement, sta
         if statement.get('src_ip_objects') != '--Selects--':
             saddr_object = statement.get('src_ip_objects')
         if statement.get('dst_ip_objects') != '--Selects--':
-            daddr_object = statement.get('dst_ip_object')
+            daddr_object = statement.get('dst_ip_objects')
         if statement.get('src_port_objects') != '--Selects--':
             sport_object = statement.get('src_port_objects')
         if statement.get('dst_port_objects') != '--Selects--':
@@ -181,51 +203,30 @@ def create_rule_request(rule_id, chain_name, chain_table, family, statement, sta
         dnat = statement.get("dst_nat")
         redirect = statement.get("redirect")
     
-    # Agrega los elementos al diccionario expr
+    # Agrega los elementos al diccionario expr (matches primero, luego counter y acciones)
     if saddr:
-        if family == "inet":
-            if ":" in saddr:
-                expr.append({"match":{"op":"==","left":{"payload":{"protocol":"ip6", "field":"saddr"}}, "right": saddr}})
-            elif "." in saddr:
-                expr.append({"match":{"op":"==","left":{"payload":{"protocol":"ip","field":"saddr" }}, "right": saddr}})
-        elif family == "bridge":
-            expr.append({"match":{"op":"==","left":{"payload":{"protocol":"ether", "field":"saddr"}}, "right": daddr}})
+        expr.append(_address_match(family, "saddr", saddr))
     if daddr:
-        if family == "inet":
-            if ":" in daddr:
-                expr.append({"match":{"op":"==","left":{"payload":{"protocol":"ip6" ,"field":"daddr"}}, "right": daddr}})
-            elif "." in daddr:
-                expr.append({"match":{"op":"==","left":{"payload":{ "protocol":"ip", "field":"daddr"}}, "right": daddr}})
-        elif family == "bridge":
-            expr.append({"match":{"op":"==","left":{"payload":{"protocol":"ether", "field":"daddr" }}, "right": daddr}})
+        expr.append(_address_match(family, "daddr", daddr))
     if sport:
         expr.append({"match":{"op":"==","left":{"payload":{"protocol":"tcp", "field":"sport"}}, "right": sport}})
     if dport:
         expr.append({"match":{"op":"==","left":{"payload":{"protocol":"tcp","field":"dport"}}, "right": dport}})
     if input_interface:
-        expr.append({"input_interface": input_interface})
+        expr.append(_interface_match("iifname", input_interface))
     if output_interface:
-        expr.append({"output_interface": output_interface})
-    if counter:
-        expr.append({"counter": None})
-    if saddr_object:
-        if service.check_set_or_map == "ipv4_addr":
-            expr.append({"match":{"op":"in","left":{"payload":{"protocol": "ip","field":"saddr" }}, "right": "@"+saddr_object}})
-        if service.check_set_or_map == "ipv6_addr":
-            expr.append({"match":{"op":"in","left":{"payload":{ "protocol": "ip6", "field":"saddr"}}, "right": "@"+saddr_object}})
-        if service.check_set_or_map == "ether_addr":
-            expr.append({"match":{"op":"in","left":{"payload":{ "protocol": "ether", "field":"saddr"}}, "right": "@"+saddr_object}})
-    if daddr_object:
-        if service.check_set_or_map == "ipv4_addr":
-            expr.append({"match":{"op":"in","left":{"payload":{"protocol": "ip","field":"daddr"}}, "right": "@"+daddr_object}})
-        if service.check_set_or_map == "ipv6_addr":
-            expr.append({"match":{"op":"in","left":{"payload":{"protocol": "ip6", "field":"daddr" }}, "right": "@"+daddr_object}})
-        if service.check_set_or_map == "ether_addr":
-            expr.append({"match":{"op":"in","left":{"payload":{"protocol": "ether", "field":"daddr" }}, "right": "@"+daddr_object}})
+        expr.append(_interface_match("oifname", output_interface))
+    for field, object_name in (("saddr", saddr_object), ("daddr", daddr_object)):
+        if object_name:
+            object_match = _address_object_match(field, object_name)
+            if object_match:
+                expr.append(object_match)
     if sport_object:
         expr.append({"match":{"op":"in","left":{"payload":{ "protocol":"tcp", "field":"sport"}}, "right": "@"+sport_object}})
     if dport_object:
-        expr.append({"match":{"op":"in","left":{"payload":{ "protocol":"tcp", "field":"dport"}}, "right": "@"+sport_object}})
+        expr.append({"match":{"op":"in","left":{"payload":{ "protocol":"tcp", "field":"dport"}}, "right": "@"+dport_object}})
+    if counter:
+        expr.append({"counter": None})
     if accept:
         expr.append({"accept": None})
     if drop:
@@ -292,9 +293,12 @@ def create_rule_request(rule_id, chain_name, chain_table, family, statement, sta
         return [], response.json()
     
 def delete_rule_request(rule_id):
-    rule= service.get_rule(rule_id)
+    rule = service.get_rule(rule_id)
+    if rule is None or rule.handle is None:
+        return "Error deleting rule."
     chain = service.get_chain_by_id(rule.chain_id)
-    json_data = {"json_data": {"nftables": [{"delete": {"rule": {"chain": chain.name ,"table":rule.table().name, "family":rule.family, "handle": int(rule.handle)}}}]}}
+    table = rule.table()
+    json_data = {"json_data": {"nftables": [{"delete": {"rule": {"chain": chain.name, "table": table.name, "family": table.family, "handle": int(rule.handle)}}}]}}
     response = requests.post('http://localhost:8000/rules/delete_rule', json=json_data)
     if(response.json()["status"] == "success"):
         return "Success"

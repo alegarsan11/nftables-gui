@@ -1,0 +1,15 @@
+{% macro flash_messages() %}
+{% with messages = get_flashed_messages() %}
+{% if messages %}
+<div class="flash-stack">
+  {% for message in messages %}
+  {% set is_error = message.startswith('Error') or message.startswith('Invalid') %}
+  <div class="flash {{ 'flash-error' if is_error else 'flash-ok' }}" role="{{ 'alert' if is_error else 'status' }}">
+    <span class="flash-icon" aria-hidden="true">{{ '!' if is_error else '✓' }}</span>
+    <span>{{ message }}</span>
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+{% endwith %}
+{% endmacro %}

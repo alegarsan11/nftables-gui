@@ -1,7 +1,22 @@
-.login-form {
-    background-color: dimgray;
-    color: white;
-    margin-top: 50%;
-    padding: 15px;
-
+.login-page {
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
 }
+
+.login-card {
+    width: 100%;
+    max-width: 360px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 28px;
+}
+
+.login-card .brand { margin-bottom: 20px; }
+.login-card h1 { font-size: 20px; margin: 0 0 4px; }
+.login-card .page-sub { margin-bottom: 20px; }
+.login-card .flash-stack { margin: 0 0 16px; padding: 0; }
+.login-card .btn-block { margin-top: 8px; height: 38px; }

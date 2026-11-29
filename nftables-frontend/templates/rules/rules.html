@@ -4,9 +4,10 @@
 {% endblock %}
 {% block content %}
 <div class="container">
-  <h1>Rules</h1>
-  <button class="btn btn-primary" onclick="window.location.href='/rules/create_rule'">Add</button>
-  <br></br>
+  <div class="page-head">
+    <h1>Rules</h1>
+    <a class="btn btn-primary" href="/rules/create_rule">Add rule</a>
+  </div>
   <table class="table personal-table">
     <thead>
       <tr>
@@ -34,9 +35,8 @@
         <td><a href="/chain/{{ rule.chain.name }}/{{ rule.chain.table.family }}/{{ rule.chain.table.id }}"> {{ rule.chain.name }}</a></td>
 
               <td>
-                <button class="btn btn-danger" onclick="window.location.href='/rules/{{ rule.id }}/delete'">Delete</button> 
-                <br></br>
-                <button class="btn btn-primary" onclick="window.location.href='/rules/{{ rule.id }}'">Details</button>
+                <a class="btn btn-danger btn-sm" href="/rules/{{ rule.id }}/delete" data-confirm="Delete this rule from nftables?">Delete</a> 
+                <a class="btn btn-default btn-sm" href="/rules/{{ rule.id }}">Details</a>
               </td>
       </tr>
 
